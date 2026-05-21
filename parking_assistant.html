@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stationnement Intelligent — STM32</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    background: #0f0f0f;
+    color: #e0ddd5;
+    min-height: 100vh;
+    padding: 1.5rem;
+  }
+  h1 {
+    font-size: 18px;
+    font-weight: 500;
+    color: #e0ddd5;
+    margin-bottom: 1.5rem;
+    letter-spacing: 0.3px;
+  }
+  h1 span { color: #AFA9EC; }
+  .container {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    max-width: 900px;
+    margin: 0 auto;
+  }
+  .panel {
+    background: #1a1a1a;
+    border: 0.5px solid rgba(255,255,255,0.1);
+    border-radius: 12px;
+    padding: 1rem;
+  }
+  .panel-title {
+    font-size: 12px;
+    color: #888780;
+    margin-bottom: 12px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .sensors-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .sensor-badge {
+    text-align: center;
+    padding: 5px 2px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .controls { display: flex; flex-direction: column; gap: 10px; }
+  .control-row { display: flex; align-items: center; gap: 10px; }
+  .control-row label { font-size: 13px; color: #888780; min-width: 80px; }
+  .control-row input[type=range] {
+    flex: 1;
+    -webkit-appearance: none;
+    height: 4px;
+    border-radius: 2px;
+    background: #333;
+    outline: none;
+  }
+  .control-row input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #7F77DD;
+    cursor: pointer;
+  }
+  .val {
+    font-size: 13px;
+    font-weight: 500;
+    min-width: 60px;
+    text-align: right;
+    color: #e0ddd5;
+  }
+  .status-bar {
+    margin-top: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    text-align: center;
+  }
+  canvas { display: block; margin: 0 auto; }
+  .serial-section {
+    max-width: 900px;
+    margin: 16px auto 0;
+  }
+  .serial-panel {
+    background: #1a1a1a;
+    border: 0.5px solid rgba(255,255,255,0.1);
+    border-radius: 12px;
+    padding: 1rem;
+  }
+  .serial-row { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+  select, button {
+    background: #2a2a2a;
+    color: #e0ddd5;
+    border: 0.5px solid rgba(255,255,255,0.15);
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  button:hover { background: #333; }
+  button.connected { background: #0F6E56; border-color: #1D9E75; }
+  .log {
+    background: #111;
+    border-radius: 6px;
+    padding: 8px;
+    font-family: monospace;
+    font-size: 12px;
+    color: #9FE1CB;
+    height: 80px;
+    overflow-y: auto;
+    border: 0.5px solid rgba(255,255,255,0.08);
+  }
+  @media (max-width: 600px) {
+    .container { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<h1>Stationnement intelligent — <span>STM32 + URM13</span></h1>
+
+<div class="container">
+  <div class="panel">
+    <p class="panel-title">Vue de dessus — 8 capteurs</p>
+    <canvas id="topView" width="300" height="320"></canvas>
+  </div>
+
+  <div class="panel">
+    <p class="panel-title">Volant & direction</p>
+    <canvas id="wheelView" width="300" height="180"></canvas>
+
+    <div class="controls" style="margin-top: 12px;">
+      <div class="control-row">
+        <label>Direction</label>
+        <input type="range" id="steerSlider" min="-40" max="40" value="0" step="1">
+        <span class="val" id="steerVal">0°</span>
+      </div>
+      <div class="control-row">
+        <label>Vitesse</label>
+        <input type="range" id="speedSlider" min="0" max="30" value="0" step="1">
+        <span class="val" id="speedVal">0 km/h</span>
+      </div>
+    </div>
+
+    <p class="panel-title" style="margin-top: 14px; margin-bottom: 6px;">Distances capteurs (cm)</p>
+    <div class="sensors-grid" id="sensorsGrid"></div>
+    <div class="status-bar" id="statusBar">En attente</div>
+  </div>
+</div>
+
+<div class="serial-section">
+  <div class="serial-panel">
+    <p class="panel-title">Connexion série STM32 (Web Serial API — Chrome uniquement)</p>
+    <div class="serial-row">
+      <button id="connectBtn" onclick="toggleSerial()">Connecter STM32</button>
+      <span id="serialStatus" style="font-size:13px; color:#888780;">Non connecté</span>
+    </div>
+    <div class="log" id="serialLog">En attente de connexion...</div>
+  </div>
+</div>
+
+<script>
+const sensors = [
+  { id: 'S1', label: 'AR G',  angle: 225, dist: 300 },
+  { id: 'S2', label: 'AR CG', angle: 200, dist: 280 },
+  { id: 'S3', label: 'AR CD', angle: 160, dist: 260 },
+  { id: 'S4', label: 'AR D',  angle: 135, dist: 300 },
+  { id: 'S5', label: 'AV G',  angle: 315, dist: 180 },
+  { id: 'S6', label: 'AV CG', angle: 340, dist: 60  },
+  { id: 'S7', label: 'AV CD', angle: 20,  dist: 50  },
+  { id: 'S8', label: 'AV D',  angle: 45,  dist: 200 },
+];
+
+let steer = 0, speed = 0;
+let serialPort = null, serialReader = null, isConnected = false;
+
+function getSensorColor(d) {
+  if (d < 30)  return { bg: '#3D1515', text: '#F09595' };
+  if (d < 80)  return { bg: '#2D1F08', text: '#FAC775' };
+  if (d < 150) return { bg: '#1A2A0A', text: '#C0DD97' };
+  return { bg: '#0C1E30', text: '#85B7EB' };
+}
+
+function buildSensorsGrid() {
+  const grid = document.getElementById('sensorsGrid');
+  grid.innerHTML = '';
+  sensors.forEach((s, i) => {
+    const c = getSensorColor(s.dist);
+    const div = document.createElement('div');
+    div.className = 'sensor-badge';
+    div.id = 'badge_' + i;
+    div.style.background = c.bg;
+    div.style.color = c.text;
+    div.innerHTML = `<div style="font-size:10px;opacity:0.7">${s.label}</div><div>${s.dist}</div>`;
+    grid.appendChild(div);
+  });
+}
+
+function updateBadges() {
+  sensors.forEach((s, i) => {
+    const el = document.getElementById('badge_' + i);
+    if (!el) return;
+    const c = getSensorColor(s.dist);
+    el.style.background = c.bg;
+    el.style.color = c.text;
+    el.children[1].textContent = s.dist;
+  });
+}
+
+function drawTopView() {
+  const cv = document.getElementById('topView');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const cx = W / 2, cy = H / 2;
+  const carW = 60, carH = 120;
+
+  ctx.fillStyle = '#26215C';
+  ctx.strokeStyle = '#7F77DD';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(cx - carW/2, cy - carH/2, carW, carH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#AFA9EC';
+  ctx.font = '500 11px system-ui';
+  ctx.textAlign = 'center';
+  ctx.fillText('▲ AV', cx, cy - 14);
+  ctx.fillText('▼ AR', cx, cy + 26);
+
+  const wheelPos = [
+    { x: cx - carW/2 - 2, y: cy - carH/2 + 18, front: true },
+    { x: cx + carW/2 + 2, y: cy - carH/2 + 18, front: true },
+    { x: cx - carW/2 - 2, y: cy + carH/2 - 18, front: false },
+    { x: cx + carW/2 + 2, y: cy + carH/2 - 18, front: false },
+  ];
+
+  wheelPos.forEach(w => {
+    ctx.save();
+    ctx.translate(w.x, w.y);
+    if (w.front) ctx.rotate(steer * Math.PI / 180);
+    ctx.fillStyle = '#444441';
+    ctx.fillRect(-5, -10, 10, 20);
+    ctx.restore();
+  });
+
+  sensors.forEach(s => {
+    const rad = (s.angle - 90) * Math.PI / 180;
+    const sx = cx + Math.cos(rad) * (carW / 2 + 6);
+    const sy = cy + Math.sin(rad) * (carH / 2 + 6);
+    const maxR = 55;
+    const ratio = 1 - Math.min(s.dist, 300) / 300;
+    const r = 8 + ratio * (maxR - 8);
+    const c = getSensorColor(s.dist);
+
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.arc(sx, sy, r, rad - 0.35, rad + 0.35);
+    ctx.closePath();
+    ctx.fillStyle = c.bg + 'EE';
+    ctx.fill();
+    ctx.strokeStyle = c.text;
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    ctx.fillStyle = '#e0ddd5';
+    ctx.font = '10px system-ui';
+    ctx.textAlign = 'center';
+    const lx = cx + Math.cos(rad) * (carW / 2 + r + 16);
+    const ly = cy + Math.sin(rad) * (carH / 2 + r + 16);
+    ctx.fillText(s.dist + 'cm', lx, ly);
+  });
+}
+
+function drawWheel() {
+  const cv = document.getElementById('wheelView');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const cx = W / 2, cy = H / 2;
+  const R = 65;
+  const angle = steer * Math.PI / 180;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+
+  ctx.beginPath();
+  ctx.arc(0, 0, R, 0, Math.PI * 2);
+  ctx.fillStyle = '#26215C';
+  ctx.fill();
+  ctx.strokeStyle = '#7F77DD';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  [[0, -R*0.85], [0, R*0.85], [-R*0.85, 0], [R*0.85, 0]].forEach(([x, y]) => {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(x, y);
+    ctx.strokeStyle = '#7F77DD';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+  });
+
+  ctx.beginPath();
+  ctx.arc(0, 0, 12, 0, Math.PI * 2);
+  ctx.fillStyle = '#534AB7';
+  ctx.fill();
+
+  ctx.restore();
+
+  ctx.fillStyle = '#888780';
+  ctx.font = '13px system-ui';
+  ctx.textAlign = 'center';
+  ctx.fillText(
+    steer > 0 ? '→ Droite ' + steer + '°' :
+    steer < 0 ? '← Gauche ' + Math.abs(steer) + '°' :
+    'Tout droit',
+    cx, cy + R + 18
+  );
+}
+
+function updateStatus() {
+  const minDist = Math.min(...sensors.map(s => s.dist));
+  const bar = document.getElementById('statusBar');
+  if (minDist < 30) {
+    bar.style.background = '#3D1515'; bar.style.color = '#F09595';
+    bar.textContent = '⚠ DANGER — obstacle très proche !';
+  } else if (minDist < 80) {
+    bar.style.background = '#2D1F08'; bar.style.color = '#FAC775';
+    bar.textContent = '⚡ Attention — ralentir';
+  } else if (minDist < 150) {
+    bar.style.background = '#1A2A0A'; bar.style.color = '#C0DD97';
+    bar.textContent = '✓ Zone prudente';
+  } else {
+    bar.style.background = '#0C1E30'; bar.style.color = '#85B7EB';
+    bar.textContent = '✓ Voie libre';
+  }
+}
+
+function simulateSensors() {
+  if (isConnected) return;
+  sensors.forEach(s => {
+    s.dist = Math.max(10, Math.min(400, Math.round(s.dist + (Math.random() - 0.5) * 18)));
+  });
+}
+
+document.getElementById('steerSlider').addEventListener('input', e => {
+  steer = parseInt(e.target.value);
+  document.getElementById('steerVal').textContent = steer + '°';
+  drawTopView(); drawWheel();
+});
+
+document.getElementById('speedSlider').addEventListener('input', e => {
+  speed = parseInt(e.target.value);
+  document.getElementById('speedVal').textContent = speed + ' km/h';
+});
+
+async function toggleSerial() {
+  if (isConnected) {
+    if (serialReader) { await serialReader.cancel(); serialReader = null; }
+    if (serialPort)   { await serialPort.close();   serialPort = null; }
+    isConnected = false;
+    document.getElementById('connectBtn').textContent = 'Connecter STM32';
+    document.getElementById('connectBtn').classList.remove('connected');
+    document.getElementById('serialStatus').textContent = 'Déconnecté';
+    return;
+  }
+
+  if (!('serial' in navigator)) {
+    document.getElementById('serialLog').textContent = 'Web Serial non supporté — utilisez Chrome ou Edge.';
+    return;
+  }
+
+  try {
+    serialPort = await navigator.serial.requestPort();
+    await serialPort.open({ baudRate: 115200 });
+    isConnected = true;
+    document.getElementById('connectBtn').textContent = 'Déconnecter';
+    document.getElementById('connectBtn').classList.add('connected');
+    document.getElementById('serialStatus').textContent = 'Connecté à 115200 bauds';
+    readSerial();
+  } catch(e) {
+    document.getElementById('serialLog').textContent = 'Erreur : ' + e.message;
+  }
+}
+
+async function readSerial() {
+  const decoder = new TextDecoderStream();
+  serialPort.readable.pipeTo(decoder.writable);
+  serialReader = decoder.readable.getReader();
+  const log = document.getElementById('serialLog');
+  let buffer = '';
+
+  while (isConnected) {
+    try {
+      const { value, done } = await serialReader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+
+      lines.forEach(line => {
+        line = line.trim();
+        if (!line) return;
+
+        log.textContent = line;
+
+        const m = line.match(/Distance\s*:\s*(\d+)/i);
+        if (m) {
+          const d = parseInt(m[1]);
+          sensors[5].dist = d;
+          sensors[6].dist = d;
+          updateBadges();
+          drawTopView();
+          updateStatus();
+        }
+
+        const ms = line.match(/S(\d):(\d+)/g);
+        if (ms) {
+          ms.forEach(token => {
+            const [, idx, val] = token.match(/S(\d):(\d+)/);
+            const i = parseInt(idx) - 1;
+            if (i >= 0 && i < sensors.length) sensors[i].dist = parseInt(val);
+          });
+          updateBadges(); drawTopView(); updateStatus();
+        }
+      });
+    } catch(e) { break; }
+  }
+}
+
+buildSensorsGrid();
+drawTopView();
+drawWheel();
+updateStatus();
+
+setInterval(() => {
+  simulateSensors();
+  updateBadges();
+  drawTopView();
+  updateStatus();
+}, 800);
+</script>
+</body>
+</html>
